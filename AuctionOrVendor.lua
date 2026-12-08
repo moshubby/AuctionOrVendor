@@ -4,7 +4,8 @@
 -- whether the item is worth more on the AH or at a vendor.
 --
 -- Prices come from scanning the Auction House:
---   * click the "Scan AH" button on the Auction House window, or /aov scan
+--   * click the "Scan AH" button above the Auction House window, or /aov scan
+--   * scans never run in combat: they pause until combat ends
 --   * anything you search for yourself in the AH is recorded too
 
 local ADDON = ...
@@ -95,11 +96,24 @@ end
 local scan = { active = false }
 local passive -- data from searches the player makes themselves
 local scanButton
+local combat = false -- set from PLAYER_REGEN_DISABLED / _ENABLED
 
 local driver = CreateFrame("Frame")
 
 local function SetButtonText(text)
     if scanButton then scanButton:SetText(text) end
+end
+
+-- Idle button: "Scan AH", or greyed out "In combat"
+local function UpdateButtonState()
+    if not scanButton or scan.active then return end
+    if combat then
+        scanButton:SetText("In combat")
+        scanButton:Disable()
+    else
+        scanButton:SetText("Scan AH")
+        scanButton:Enable()
+    end
 end
 
 local function FinishScan(cancelled)
@@ -113,7 +127,7 @@ local function FinishScan(cancelled)
         Print(string.format("Scan done: %d auctions, %d different items.", scan.listings or 0, items))
     end
     scan.acc = nil
-    SetButtonText("Scan AH")
+    UpdateButtonState()
 end
 
 -- Legacy (classic) API -------------------------------------------------------
@@ -126,6 +140,7 @@ end
 
 -- Get-all scan: one query returns every auction; read it a chunk per frame
 local function ProcessGetAll()
+    if scan.paused then return end
     local last = math.min(scan.index + CHUNK - 1, scan.total)
     for i = scan.index, last do
         local key, count, buyout = ReadLegacyListing(i)
@@ -139,6 +154,7 @@ end
 
 -- Page scan: used when the get-all query is on cooldown
 local function PageDriver()
+    if scan.paused then return end
     if scan.waiting then
         if GetTime() - scan.sentAt > PAGE_TIMEOUT then scan.waiting = false end
         return
@@ -158,6 +174,10 @@ local function OnLegacyListUpdate()
             if scan.total == 0 then FinishScan() return end
             driver:SetScript("OnUpdate", ProcessGetAll)
         elseif scan.mode == "page" and scan.waiting then
+            if scan.paused then
+                scan.waiting = false -- drop it; this page is asked for again after combat
+                return
+            end
             local batch, total = GetNumAuctionItems("list")
             for i = 1, batch do
                 local key, count, buyout = ReadLegacyListing(i)
@@ -219,6 +239,7 @@ end
 -- Modern API (C_AuctionHouse) ----------------------------------------------
 
 local function ProcessReplicate()
+    if scan.paused then return end
     local last = math.min(scan.index + CHUNK - 1, scan.total - 1)
     for i = scan.index, last do
         local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = C_AuctionHouse.GetReplicateItemInfo(i)
@@ -252,6 +273,10 @@ local function StartScan()
         Print("Open the Auction House first.")
         return
     end
+    if combat then
+        Print("Can't scan while in combat.")
+        return
+    end
 
     scan = { active = true, acc = {}, listings = 0 }
     passive = nil
@@ -282,21 +307,69 @@ local function StartScan()
     end
 end
 
+-- Default spot: just above the window's top-right corner, so it never covers
+-- anything. Shift-drag moves it; the spot is saved relative to the window.
+local function PlaceScanButton()
+    local parent = scanButton:GetParent()
+    scanButton:ClearAllPoints()
+    local pos = db.buttonPos
+    if parent == UIParent then
+        scanButton:SetPoint("TOP", UIParent, "TOP", 0, -120)
+    elseif pos then
+        scanButton:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", pos.x, pos.y)
+    else
+        scanButton:SetPoint("BOTTOMRIGHT", parent, "TOPRIGHT", -24, 2)
+    end
+end
+
 local function CreateScanButton()
-    if scanButton or not AuctionFrame then return end
-    scanButton = CreateFrame("Button", "AuctionOrVendorScanButton", AuctionFrame, "UIPanelButtonTemplate")
-    scanButton:SetSize(90, 22)
-    scanButton:SetPoint("TOPRIGHT", AuctionFrame, "TOPRIGHT", -40, -14)
+    if scanButton then return end
+    -- New-style AH window, classic AH window, or (if neither exists) a
+    -- floating button shown while the AH is open.
+    local parent = AuctionHouseFrame or AuctionFrame or UIParent
+    scanButton = CreateFrame("Button", "AuctionOrVendorScanButton", parent, "UIPanelButtonTemplate")
+    scanButton:SetSize(100, 22)
     scanButton:SetFrameStrata("HIGH")
-    scanButton:SetText("Scan AH")
+    scanButton:SetClampedToScreen(true)
+    scanButton:SetMovable(true)
+    scanButton:RegisterForDrag("LeftButton")
     scanButton:SetScript("OnClick", StartScan)
+    scanButton:SetScript("OnDragStart", function(self)
+        if IsShiftKeyDown() and parent ~= UIParent then
+            self.moving = true
+            self:StartMoving()
+        end
+    end)
+    scanButton:SetScript("OnDragStop", function(self)
+        if not self.moving then return end
+        self.moving = false
+        self:StopMovingOrSizing()
+        db.buttonPos = {
+            x = self:GetLeft() - parent:GetLeft(),
+            y = self:GetBottom() - parent:GetBottom(),
+        }
+        PlaceScanButton()
+    end)
     scanButton:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine("Auction or Vendor")
         GameTooltip:AddLine("Scan every auction to update the prices in item tooltips.", 1, 1, 1, true)
+        GameTooltip:AddLine("Never scans in combat: a running scan pauses until combat ends.", 0.6, 0.6, 0.6, true)
+        if parent ~= UIParent then
+            GameTooltip:AddLine("Shift-drag to move this button.", 0.6, 0.6, 0.6, true)
+        end
         GameTooltip:Show()
     end)
     scanButton:SetScript("OnLeave", GameTooltip_Hide)
+    PlaceScanButton()
+    scanButton:SetText("Scan AH")
+    UpdateButtonState()
+end
+
+local function ShowScanButton(show)
+    -- A button on a Blizzard AH window shows and hides with that window
+    if not scanButton or scanButton:GetParent() ~= UIParent then return end
+    if show then scanButton:Show() else scanButton:Hide() end
 end
 
 ---------------------------------------------------------------------------
@@ -385,6 +458,8 @@ driver:RegisterEvent("ADDON_LOADED")
 driver:RegisterEvent("PLAYER_LOGIN")
 driver:RegisterEvent("AUCTION_HOUSE_SHOW")
 driver:RegisterEvent("AUCTION_HOUSE_CLOSED")
+driver:RegisterEvent("PLAYER_REGEN_DISABLED")
+driver:RegisterEvent("PLAYER_REGEN_ENABLED")
 if QueryAuctionItems then
     driver:RegisterEvent("AUCTION_ITEM_LIST_UPDATE")
 elseif C_AuctionHouse then
@@ -402,14 +477,34 @@ driver:SetScript("OnEvent", function(_, event, arg1)
         local realm = (GetRealmName() or "?") .. "-" .. (UnitFactionGroup("player") or "?")
         db.realms[realm] = db.realms[realm] or {}
         prices = db.realms[realm]
+        combat = InCombatLockdown() and true or false -- e.g. /reload in combat
         SetupTooltips()
     elseif event == "AUCTION_HOUSE_SHOW" then
         ahOpen = true
         CreateScanButton()
+        ShowScanButton(true)
     elseif event == "AUCTION_HOUSE_CLOSED" then
         ahOpen = false
         passive = nil
         if scan.active then FinishScan(true) end
+        ShowScanButton(false)
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        combat = true
+        if scan.active and not scan.paused then
+            scan.paused = true
+            SetButtonText("Paused")
+            Print("Combat started: scan paused.")
+        end
+        UpdateButtonState()
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        combat = false
+        if scan.active and scan.paused then
+            scan.paused = false
+            if scan.mode == "page" then scan.sentAt = GetTime() end -- fresh timeout
+            SetButtonText("Scanning")
+            Print("Combat over: scan resumed.")
+        end
+        UpdateButtonState()
     elseif event == "AUCTION_ITEM_LIST_UPDATE" then
         OnLegacyListUpdate()
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
@@ -433,6 +528,10 @@ SlashCmdList.AUCTIONORVENDOR = function(msg)
     elseif cmd == "verdict" then
         db.showVerdict = not db.showVerdict
         Print("Auction/vendor verdict " .. (db.showVerdict and "on." or "off."))
+    elseif cmd == "button" then
+        db.buttonPos = nil
+        if scanButton then PlaceScanButton() end
+        Print("Scan button moved back to its default spot.")
     elseif cmd == "clear" then
         wipe(prices)
         Print("Prices for this realm and faction cleared.")
@@ -443,6 +542,7 @@ SlashCmdList.AUCTIONORVENDOR = function(msg)
         Print("/aov scan - scan the Auction House (AH must be open)")
         Print("/aov vendor - toggle the vendor price line")
         Print("/aov verdict - toggle the 'Auction it / Vendor it' line")
+        Print("/aov button - move the Scan button back to its default spot")
         Print("/aov clear - forget all prices for this realm")
     end
 end

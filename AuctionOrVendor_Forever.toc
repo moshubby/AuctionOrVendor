@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: Auction or Vendor
-## Version: 1.0.0
+## Version: 1.0.1
 ## Author: moshubby
 ## Notes: Shows the lowest and average Auction House price under the vendor sell price on item tooltips.
 ## SavedVariables: AuctionOrVendorDB

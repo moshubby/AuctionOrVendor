@@ -14,9 +14,11 @@ Hover over an item and the tooltip shows, below the vendor sell price:
 Prices come from the Auction House, so you need to scan it now and then:
 
 1. Open the Auction House.
-2. Click **Scan AH** at the top right of the window, or type `/aov scan`.
+2. Click **Scan AH**, just above the top-right corner of the Auction House window, or type `/aov scan`. Shift-drag the button to move it.
 
 The fast full scan can be used once every 15 minutes. If it is on cooldown, the addon scans page by page instead (slower; click the button again to stop).
+
+It never scans in combat. The button is greyed out while you're in combat, and a scan that is running pauses when combat starts and carries on when it ends.
 
 Anything you search for yourself in the Auction House is recorded too.
 
@@ -30,6 +32,7 @@ Prices are saved per realm and faction.
 | `/aov scan` | Scan the Auction House (it must be open) |
 | `/aov vendor` | Show the vendor price line everywhere, or only at a merchant |
 | `/aov verdict` | Turn the "Auction it / Vendor it" line on or off |
+| `/aov button` | Move the Scan AH button back to its default spot |
 | `/aov clear` | Forget all prices for this realm and faction |
 
 ## Install
